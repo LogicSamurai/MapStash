@@ -1,0 +1,431 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============= CONNECTION MANAGEMENT =============
+
+model Connection {
+  id          String   @id @default(cuid())
+  name        String
+  type        DbType
+  host        String
+  port        Int
+  database    String
+  username    String
+  credentialId String
+  sslEnabled  Boolean  @default(false)
+  properties  Json?
+  status      ConnectionStatus @default(ACTIVE)
+  lastTested  DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  credential           Credential   @relation(fields: [credentialId], references: [id], onDelete: Restrict)
+  sourcePipelines      Pipeline[]   @relation("SourceConnection")
+  targetPipelines      Pipeline[]   @relation("TargetConnection")
+  schemaSnapshots      SchemaSnapshot[]
+  tableSchemas         TableSchema[]
+  relationshipsFrom    TableRelationship[] @relation("RelationshipsFrom")
+  relationshipsTo      TableRelationship[] @relation("RelationshipsTo")
+
+  @@index([type])
+  @@index([status])
+}
+
+model Credential {
+  id              String   @id @default(cuid())
+  encryptedSecret String
+  salt            String
+  nonce           String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  connections     Connection[]
+
+  @@map("credentials")
+}
+
+// ============= SCHEMA INTROSPECTION =============
+
+model SchemaSnapshot {
+  id                String   @id @default(cuid())
+  connectionId      String
+  snapshotData      Json
+  capturedAt        DateTime @default(now())
+  isLatest          Boolean  @default(true)
+
+  connection        Connection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@index([connectionId])
+  @@index([isLatest])
+}
+
+model TableSchema {
+  id                String   @id @default(cuid())
+  connectionId      String
+  schemaName        String
+  tableName         String
+  tableType         String
+  columns           Json
+  indexes           Json?
+  primaryKeys       Json?
+  foreignKeys       Json?
+  sampleData        Json?
+  lastRefreshed     DateTime @default(now())
+
+  connection        Connection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([connectionId, schemaName, tableName])
+  @@index([connectionId])
+  @@index([schemaName, tableName])
+}
+
+// ============= TABLE RELATIONSHIPS =============
+
+model TableRelationship {
+  id                  String   @id @default(cuid())
+  fromConnectionId    String
+  fromSchemaName      String
+  fromTableName       String
+  fromColumn          String
+
+  toConnectionId      String
+  toSchemaName        String
+  toTableName         String
+  toColumn            String
+
+  relationshipType    RelationshipType
+  joinType            JoinType    @default(INNER)
+
+  friendlyName        String
+  description         String?
+
+  discoveredAt        DateTime @default(now())
+  isCustom            Boolean  @default(false)
+
+  fromConnection      Connection @relation("RelationshipsFrom", fields: [fromConnectionId], references: [id], onDelete: Cascade)
+  toConnection        Connection @relation("RelationshipsTo", fields: [toConnectionId], references: [id], onDelete: Cascade)
+
+  @@index([fromConnectionId, fromTableName])
+  @@index([toConnectionId, toTableName])
+}
+
+// ============= PIPELINE CONFIGURATION =============
+
+model Pipeline {
+  id                String   @id @default(cuid())
+  name              String
+  description       String?
+  status            PipelineStatus @default(DRAFT)
+
+  sourceConnectionId String
+  sourceSchema       String
+  sourceTable        String
+  sourceQuery        String?
+
+  targetConnectionId String
+  targetSchema       String
+  targetTable        String
+  writeMode          WriteMode @default(INSERT)
+
+  schedule           Json?
+  batchConfig        Json?
+  errorHandling      ErrorHandling @default(ABORT)
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  lastRunAt         DateTime?
+  nextRunAt         DateTime?
+
+  sourceConnection  Connection @relation("SourceConnection", fields: [sourceConnectionId], references: [id], onDelete: Restrict)
+  targetConnection  Connection @relation("TargetConnection", fields: [targetConnectionId], references: [id], onDelete: Restrict)
+
+  fieldMappings     FieldMapping[]
+  transformationRules TransformationRule[]
+  relatedTables     RelatedTable[]
+  runs              PipelineRun[]
+
+  @@index([status])
+  @@index([sourceConnectionId])
+  @@index([targetConnectionId])
+}
+
+model RelatedTable {
+  id                String   @id @default(cuid())
+  pipelineId        String
+
+  connectionId      String
+  schemaName        String
+  tableName         String
+
+  joinCondition     Json
+  joinType          JoinType @default(INNER)
+
+  isEnabled         Boolean  @default(true)
+  position          Int
+
+  customJoinSql     String?
+
+  pipeline          Pipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+
+  @@index([pipelineId])
+}
+
+model FieldMapping {
+  id                String   @id @default(cuid())
+  pipelineId        String
+
+  sourceConnectionId String?
+  sourceSchema       String?
+  sourceTable        String
+  sourceField        String
+
+  targetField       String
+
+  viaRelationship   String?
+
+  mappingType       MappingType @default(DIRECT)
+  position          Int
+  isMapped          Boolean  @default(true)
+  notes             String?
+
+  pipeline          Pipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+
+  @@index([pipelineId])
+  @@index([sourceTable])
+}
+
+model TransformationRule {
+  id                String   @id @default(cuid())
+  pipelineId        String
+  targetField       String
+  ruleType          TransformationType
+  config            Json
+  executionOrder    Int
+  isEnabled         Boolean  @default(true)
+
+  pipeline          Pipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+
+  @@index([pipelineId])
+  @@index([targetField])
+}
+
+model PipelineRun {
+  id                String   @id @default(cuid())
+  pipelineId        String
+  status            ExecutionStatus @default(PENDING)
+  startedAt         DateTime @default(now())
+  completedAt       DateTime?
+  triggeredBy       TriggerType @default(MANUAL)
+
+  recordsRead       Int      @default(0)
+  recordsWritten    Int      @default(0)
+  recordsFailed     Int      @default(0)
+  durationMs        Int?
+
+  logstashConfigPath String?
+  logstashProcessId String?
+
+  errorMessage      String?
+  errorStack        String?
+  failedRecords     Json?
+
+  pipeline          Pipeline @relation(fields: [pipelineId], references: [id], onDelete: Cascade)
+
+  @@index([pipelineId])
+  @@index([status])
+  @@index([startedAt])
+}
+
+model AuditLog {
+  id                String   @id @default(cuid())
+  userId            String?
+  action            String
+  entityType        String
+  entityId          String
+  changes           Json?
+  ipAddress         String?
+  userAgent         String?
+  timestamp         DateTime @default(now())
+
+  user              User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([timestamp])
+  @@index([userId])
+}
+
+// ============= AUTHENTICATION =============
+
+model User {
+  id                String   @id @default(cuid())
+  email             String   @unique
+  name              String?
+  passwordHash      String?
+  salt              String?  // Salt for password hashing
+  role              UserRole @default(USER)
+
+  // For API key authentication
+  apiKeys           ApiKey[]
+
+  // Sessions
+  sessions          Session[]
+
+  // Audit logs
+  auditLogs         AuditLog[]
+
+  // Pipelines created by this user (optional, for multi-tenant)
+  // createdPipelines  Pipeline[]
+
+  isActive          Boolean  @default(true)
+  lastLoginAt       DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([email])
+  @@index([isActive])
+}
+
+model ApiKey {
+  id                String   @id @default(cuid())
+  userId            String
+  keyPrefix         String   // First 8 characters for identification
+  keyHash           String   // SHA-256 hash of the full key
+  name              String   // User-friendly name
+  scopes            String[] @default(["read", "write"]) // Permissions
+  isActive          Boolean  @default(true)
+  lastUsedAt        DateTime?
+  expiresAt         DateTime?
+
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([userId, keyPrefix])
+  @@index([keyPrefix])
+  @@index([isActive])
+}
+
+model Session {
+  id                String   @id @default(cuid())
+  userId            String
+  token             String   @unique
+  userAgent         String?
+  ipAddress         String?
+  expiresAt         DateTime
+
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt         DateTime @default(now())
+
+  @@index([token])
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// ============= ENUMS =============
+
+enum DbType {
+  MYSQL
+  POSTGRESQL
+  MSSQL
+}
+
+enum ConnectionStatus {
+  ACTIVE
+  INACTIVE
+  ERROR
+  TESTING
+}
+
+enum PipelineStatus {
+  DRAFT
+  ACTIVE
+  PAUSED
+  ARCHIVED
+  ERROR
+}
+
+enum WriteMode {
+  INSERT
+  UPDATE
+  UPSERT
+  REPLACE
+}
+
+enum ErrorHandling {
+  ABORT
+  CONTINUE
+  RETRY
+}
+
+enum MappingType {
+  DIRECT
+  TRANSFORMED
+  CONSTANT
+  COMPUTED
+  IGNORED
+}
+
+enum TransformationType {
+  RENAME
+  TYPE_CAST
+  DATE_FORMAT
+  STRING_SPLIT
+  STRING_MERGE
+  TRIM
+  LOWERCASE
+  UPPERCASE
+  HASH
+  ENCRYPT
+  DECRYPT
+  SUBSTITUTE
+  REGEX_REPLACE
+  CONDITIONAL
+  CUSTOM_SQL
+  LOOKUP
+}
+
+enum ExecutionStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum TriggerType {
+  MANUAL
+  SCHEDULE
+  API
+  WEBHOOK
+}
+
+enum RelationshipType {
+  ONE_TO_ONE
+  ONE_TO_MANY
+  MANY_TO_ONE
+  MANY_TO_MANY
+}
+
+enum JoinType {
+  INNER
+  LEFT
+  RIGHT
+  FULL
+}
+
+enum UserRole {
+  ADMIN
+  USER
+  READ_ONLY
+}

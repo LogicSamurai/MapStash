@@ -1,0 +1,58 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:16-alpine
+    container_name: mapstash_db
+    environment:
+      POSTGRES_USER: mapstash
+      POSTGRES_PASSWORD: mapstash_dev_password
+      POSTGRES_DB: mapstash
+    ports:
+      - "15432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mapstash"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Redis for caching and queues
+  redis:
+    image: redis:7-alpine
+    container_name: mapstash_redis
+    ports:
+      - "16379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Logstash (for pipeline execution)
+  logstash:
+    image: logstash:8.11.0
+    container_name: mapstash_logstash
+    ports:
+      - "5000:5000"
+      - "9600:9600"
+    volumes:
+      - ./pipelines:/usr/share/logstash/pipeline
+      - ./logstash/drivers:/usr/share/logstash/logstash-core/lib/jars
+      - ./logstash/config:/usr/share/logstash/config
+      - ./logstash/logs:/var/log/mapstash
+    environment:
+      - xpack.monitoring.enabled=false
+    depends_on:
+      - db
+      - redis
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
